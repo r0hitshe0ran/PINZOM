@@ -2198,3 +2198,14 @@ body.page-reviews {
 .recovery-panel .btn {
   text-align: center;
 }
+
+/* Review management uses the shared buttons and form feedback. */
+.review-actions { margin-top: 16px; flex-wrap: wrap; gap: 10px; }
+.review-editor { margin-top: 16px; display: grid; gap: 12px; }
+.review-editor label { display: grid; gap: 8px; }
+.review-editor textarea { width: 100%; box-sizing: border-box; min-height: 110px; padding: 12px; border: 1px solid #ddd; border-radius: 10px; font: inherit; resize: vertical; }
+.review-editor .star { background: transparent; border: 0; color: #df2d70; font-size: 26px; cursor: pointer; }
+.review-editor .actions { flex-wrap: wrap; gap: 10px; }
+.review-card button:disabled { opacity: .6; cursor: wait; }
+.review-load-status { margin: 16px 0; }
+.review-load-status:empty { display: none; }

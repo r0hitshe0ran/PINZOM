@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "express": "^5.3.0",
+    "mongodb": "^6.22.0"
+  },
+  "scripts": {
+    "start": "node --tls-max-v1.2 server.js"
+  },
+  "private": true
+}

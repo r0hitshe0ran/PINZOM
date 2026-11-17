@@ -29,9 +29,9 @@ function timeAgo(isoDate) {
 }
 
 // Same-origin requests to the local JSON server.
-async function api(route, body) {
+async function api(route, body, method = body === undefined ? "GET" : "POST") {
   const response = await fetch("api/" + route, body === undefined ? undefined : {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -441,7 +441,9 @@ function buildReviewCard(review) {
 
   const rating = el("div", "stars", stars(review.rating));
   rating.setAttribute("aria-label", review.rating + " out of 5 stars");
-  card.append(person, rating, title, el("blockquote", "", "“" + review.text + "”"));
+  const text = el("blockquote", "", "“" + review.text + "”");
+  card.append(person, rating, title, text);
+  addReviewControls(card, review, text, rating);
   return card;
 }
 
@@ -461,6 +463,7 @@ async function handleReview(form) {
     rating: Number(ratingGroup.dataset.value),
     text: fields.text.value.trim(),
   });
+  savedReviews.push(review);
   document.querySelector(".reviews").prepend(buildReviewCard(review));
   form.reset();
   ratingGroup.dataset.value = "";
@@ -514,10 +517,130 @@ document.querySelectorAll("form[data-form]").forEach((form) => {
 // Reviews: load saved reviews, preselect a bakery, and handle star ratings
 const reviewForm = document.querySelector("[data-form='review']");
 const reviewsGrid = document.querySelector(".reviews");
-const reviewsReady = (reviewsGrid || document.getElementById("bakeryContent") || document.getElementById("profileMain"))
-  && window.location.protocol !== "file:"
-  ? api("reviews").then(({ reviews }) => { savedReviews = reviews; }).catch(() => {})
+let reviewsLoaded = false;
+const reviewList = reviewsGrid || document.getElementById("bakeryReviews") || document.getElementById("myReviewList");
+const reviewStatus = el("p", "review-load-status");
+reviewStatus.setAttribute("role", "status");
+if (reviewList) {
+  reviewList.before(reviewStatus);
+  reviewStatus.textContent = "Loading reviews…";
+}
+const reviewsReady = reviewList && window.location.protocol !== "file:"
+  ? Promise.all([sessionReady, api("reviews")]).then(([, { reviews }]) => {
+    savedReviews = reviews;
+    reviewsLoaded = true;
+    reviewStatus.textContent = "";
+  }).catch((error) => {
+    reviewStatus.classList.add("field-error");
+    reviewStatus.textContent = "Could not load reviews. " + error.message + " Refresh to try again.";
+    const empty = document.getElementById("noResults");
+    if (empty) empty.hidden = true;
+  })
   : Promise.resolve();
+
+function refreshReviewCounts() {
+  const bakeryId = pageParams.get("id");
+  const count = savedReviews.filter((review) => review.bakeryId === bakeryId).length;
+  const heading = document.getElementById("bakeryReviewCount");
+  if (heading) heading.textContent = count ? "Reviews (" + count + ")" : "Reviews";
+  const bakeryEmpty = document.getElementById("noBakeryReviews");
+  if (bakeryEmpty) bakeryEmpty.hidden = !reviewsLoaded || count > 0;
+  const profileEmpty = document.getElementById("noMyReviews");
+  if (profileEmpty) profileEmpty.hidden = !reviewsLoaded || savedReviews.some((review) => review.userId === currentUser?.id);
+  applyFilters();
+  if (!reviewsLoaded && noResults) noResults.hidden = true;
+}
+
+function addReviewControls(card, initialReview, textNode, ratingNode) {
+  if (!currentUser || initialReview.userId !== currentUser.id) return;
+  let review = initialReview;
+  const actions = el("div", "actions review-actions");
+  const edit = el("button", "btn secondary", "Edit");
+  const remove = el("button", "btn secondary", "Delete");
+  edit.type = remove.type = "button";
+  const feedback = el("p", "field-error");
+  feedback.setAttribute("role", "status");
+  actions.append(edit, remove);
+  card.append(actions, feedback);
+  edit.addEventListener("click", () => {
+    edit.disabled = remove.disabled = true;
+    const form = el("form", "review-editor");
+    const label = el("label", "", "Your review");
+    const input = el("textarea", "field");
+    input.value = review.text;
+    input.required = true;
+    input.minLength = 10;
+    input.maxLength = 2000;
+    label.append(input);
+    const group = el("div", "rating star-input");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Your rating");
+    let rating = review.rating;
+    for (let value = 1; value <= 5; value++) {
+      const button = el("button", "star");
+      button.type = "button";
+      button.dataset.value = value;
+      button.setAttribute("aria-label", value + " stars");
+      button.addEventListener("click", () => { rating = value; paintStars(group, rating); });
+      group.append(button);
+    }
+    paintStars(group, rating);
+    const buttons = el("div", "actions");
+    const save = el("button", "btn", "Save changes");
+    save.type = "submit";
+    const cancel = el("button", "btn secondary", "Cancel");
+    cancel.type = "button";
+    const close = () => { form.remove(); edit.disabled = remove.disabled = false; edit.focus(); };
+    cancel.addEventListener("click", close);
+    buttons.append(save, cancel);
+    form.append(label, group, buttons);
+    card.append(form);
+    feedback.textContent = "";
+    input.focus();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const text = input.value.trim();
+      if (text.length < 10 || text.length > 2000 || rating < 1 || rating > 5) {
+        feedback.textContent = "Use 10–2000 characters and choose a rating from 1 to 5.";
+        return;
+      }
+      const fields = [...form.querySelectorAll("button, textarea")];
+      fields.forEach((field) => { field.disabled = true; });
+      feedback.textContent = "Saving review…";
+      try {
+        const result = await api("reviews/" + encodeURIComponent(review.id), { text, rating }, "PATCH");
+        review = result.review;
+        savedReviews = savedReviews.map((entry) => entry.id === review.id ? review : entry);
+        textNode.textContent = "“" + review.text + "”";
+        ratingNode.textContent = stars(review.rating);
+        ratingNode.setAttribute("aria-label", review.rating + " out of 5 stars");
+        feedback.textContent = "";
+        close();
+        refreshReviewCounts();
+        showToast("Review updated.");
+      } catch (error) {
+        feedback.textContent = "Could not save review. " + error.message;
+        fields.forEach((field) => { field.disabled = false; });
+      }
+    });
+  });
+  remove.addEventListener("click", async () => {
+    if (!window.confirm("Delete your review for " + review.bakery + "?")) return;
+    edit.disabled = remove.disabled = true;
+    feedback.textContent = "Deleting review…";
+    try {
+      await api("reviews/" + encodeURIComponent(review.id), {}, "DELETE");
+      savedReviews = savedReviews.filter((entry) => entry.id !== review.id);
+      card.remove();
+      refreshReviewCounts();
+      showToast("Review deleted.");
+    } catch (error) {
+      feedback.textContent = "Could not delete review. " + error.message;
+      edit.disabled = remove.disabled = false;
+    }
+  });
+}
 
 function paintStars(group, value, selected = value) {
   group.querySelectorAll(".star").forEach((star) => {
@@ -532,7 +655,7 @@ if (reviewForm && reviewsGrid) {
     savedReviews
       .filter((review) => review.bakeryId)
       .forEach((review) => reviewsGrid.prepend(buildReviewCard(review)));
-    applyFilters();
+    refreshReviewCounts();
   });
 
   const bakeryField = reviewForm.elements.bakeryId;
@@ -634,9 +757,10 @@ if (bakeryContent) {
           el("p", "", "“" + r.text + "”"),
           el("span", "review-meta", timeAgo(r.createdAt)),
         );
+        addReviewControls(card, r, card.querySelector("p"), card.querySelector(".rating"));
         list.appendChild(card);
       });
-      document.getElementById("noBakeryReviews").hidden = saved.length > 0;
+      refreshReviewCounts();
     });
   }
 }
@@ -690,9 +814,10 @@ if (profileMain) Promise.all([sessionReady, reviewsReady]).then(() => {
         if (!r.bakeryId) {
           card.append(el("p", "review-meta", "This bakery is outside the current Explore catalog."));
         }
+        addReviewControls(card, r, card.querySelector("p"), card.querySelector(".rating"));
         reviewList.appendChild(card);
       });
-      document.getElementById("noMyReviews").hidden = myReviews.length > 0;
+      refreshReviewCounts();
 
       refreshFavoriteButtons();
     };

@@ -1,7 +1,11 @@
 "use strict";
 
 // Dependencies: Node APIs and the shared bakery catalog
-const http = require("node:http");
+const express = require("express");
+const { MongoClient } = require("mongodb");
+try { process.loadEnvFile(require("node:path").join(__dirname, ".env")); } catch (error) { if (error.code !== "ENOENT") throw error; }
+let reviewCollection;
+let userCollection;
 const { createReadStream } = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -127,7 +131,7 @@ function sessionToken(request) {
   return match?.[1];
 }
 
-function currentUser(request) {
+async function currentUser(request) {
   const token = sessionToken(request);
   const session = sessions.get(token);
   if (!session) return null;
@@ -135,11 +139,13 @@ function currentUser(request) {
     sessions.delete(token);
     return null;
   }
-  return users.find((user) => user.id === session.userId) || null;
+  if (!userCollection) throw new RequestError(503, "MongoDB accounts are unavailable.");
+  const user = await userCollection.findOne({ id: session.userId });
+  return user ? { ...user, favorites: favoriteRecords.find((entry) => entry.userId === user.id)?.favorites || [] } : null;
 }
 
-function requireUser(request) {
-  const user = currentUser(request);
+async function requireUser(request) {
+  const user = await currentUser(request);
   if (!user) throw new RequestError(401, "Please log in to continue.");
   return user;
 }
@@ -159,9 +165,8 @@ function startSession(request, user) {
   return { "Set-Cookie": sessionCookie(token, SESSION_SECONDS) };
 }
 
-// JSON storage: load records and serialize writes to disk
-let users = [];
-let reviews = [];
+// Favorites use local JSON for the evaluation. Accounts and reviews use MongoDB.
+let favoriteRecords = [];
 let pendingWrite = Promise.resolve();
 
 // Serialize read/modify/write operations so concurrent submissions retain both records.
@@ -215,32 +220,39 @@ async function signup(request, response, body) {
     hashSecret(body.password), hashSecret(recoveryCode),
   ]);
   const user = await updateData(async () => {
-    if (users.some((entry) => entry.email === email)) {
+    if (!userCollection) throw new RequestError(503, "MongoDB accounts are unavailable.");
+    if (await userCollection.findOne({ email })) {
       throw new RequestError(409, "An account with this email already exists.", "email");
     }
     const entry = {
       id: randomUUID(), fullName, email, password, recovery,
-      acceptedTerms: true, favorites: [], createdAt: new Date().toISOString(),
+      acceptedTerms: true, createdAt: new Date().toISOString(),
     };
-    const next = [...users, entry];
-    await writeData("users.json", next);
-    users = next;
+    try {
+      await userCollection.insertOne({ ...entry });
+    } catch (error) {
+      if (error.code === 11000) throw new RequestError(409, "An account with this email already exists.", "email");
+      throw error;
+    }
     return entry;
   });
-  sendJson(response, 201, { user: publicUser(user), recoveryCode }, startSession(request, user));
+  sendJson(response, 201, { user: publicUser({ ...user, favorites: [] }), recoveryCode }, startSession(request, user));
 }
 
 async function login(request, response, body) {
   const identifier = cleanText(body.identifier).toLowerCase();
-  const emailMatch = users.find((user) => user.email === identifier);
-  const candidates = emailMatch ? [emailMatch] : users.filter(
-    (user) => user.fullName.toLowerCase() === identifier,
-  );
+  if (!userCollection) throw new RequestError(503, "MongoDB accounts are unavailable.");
+  const emailMatch = await userCollection.findOne({ email: identifier });
+  // Preserve case-insensitive full-name login without interpreting input as a regular expression.
+  const escaped = RegExp.escape(identifier);
+  const candidates = emailMatch ? [emailMatch] : await userCollection.find({
+    fullName: { $regex: "^" + escaped + "$", $options: "i" },
+  }).toArray();
   for (const user of candidates) {
     const matches = await verifySecret(body.password, user.password);
-    const current = users.find((entry) => entry.id === user.id);
-    if (matches && current?.password === user.password) {
-      sendJson(response, 200, { user: publicUser(current) }, startSession(request, current));
+    const current = await userCollection.findOne({ id: user.id });
+    if (matches && current?.password?.hash === user.password.hash && current?.password?.salt === user.password.salt) {
+      sendJson(response, 200, { user: publicUser({ ...current, favorites: favoriteRecords.find((entry) => entry.userId === current.id)?.favorites || [] }) }, startSession(request, current));
       return;
     }
   }
@@ -252,18 +264,19 @@ async function resetPassword(request, response, body) {
   const recoveryCode = cleanText(body.recoveryCode).toLowerCase();
   validateEmail(email);
   validatePassword(body.password);
-  const user = users.find((entry) => entry.email === email);
+  if (!userCollection) throw new RequestError(503, "MongoDB accounts are unavailable.");
+  const user = await userCollection.findOne({ email });
   if (!user || !await verifySecret(recoveryCode, user.recovery)) {
     throw new RequestError(400, "The email and recovery code did not match an account.", "recoveryCode");
   }
 
   const password = await hashSecret(body.password);
   await updateData(async () => {
-    const next = users.map((entry) => entry.id === user.id
-      ? { ...entry, password, updatedAt: new Date().toISOString() }
-      : entry);
-    await writeData("users.json", next);
-    users = next;
+    const result = await userCollection.updateOne(
+      { id: user.id, "recovery.hash": user.recovery.hash },
+      { $set: { password, updatedAt: new Date().toISOString() } },
+    );
+    if (!result.matchedCount) throw new RequestError(400, "The recovery code could not be verified.");
     for (const [token, session] of sessions) {
       if (session.userId === user.id) sessions.delete(token);
     }
@@ -279,13 +292,14 @@ async function favorite(request, response, body) {
     throw new RequestError(400, "Choose a bakery to save.", "bakeryId");
   }
   const result = await updateData(async () => {
-    const user = requireUser(request);
+    const user = await requireUser(request);
     const saved = !user.favorites.includes(bakeryId);
     const favorites = saved ? [...user.favorites, bakeryId] : user.favorites.filter((id) => id !== bakeryId);
     const updated = { ...user, favorites };
-    const next = users.map((entry) => entry.id === user.id ? updated : entry);
-    await writeData("users.json", next);
-    users = next;
+    const next = favoriteRecords.filter((entry) => entry.userId !== user.id);
+    next.push({ userId: user.id, favorites });
+    await writeData("favorites.json", next);
+    favoriteRecords = next;
     return { user: publicUser(updated), saved };
   });
   sendJson(response, 200, result);
@@ -308,15 +322,14 @@ async function postReview(request, response, body) {
     throw new RequestError(400, "Please choose a star rating.", "rating");
   }
   const review = await updateData(async () => {
-    const user = requireUser(request);
+    const user = await requireUser(request);
     const entry = {
       id: randomUUID(), bakeryId: bakery.id, bakery: bakery.name,
       category: bakery.category, rating, text, author: user.fullName,
       createdAt: new Date().toISOString(), userId: user.id,
     };
-    const next = [...reviews, entry];
-    await writeData("reviews.json", next);
-    reviews = next;
+    if (!reviewCollection) throw new RequestError(503, "Configure MongoDB in .env and restart the server.");
+    await reviewCollection.insertOne({ ...entry });
     return entry;
   });
   sendJson(response, 201, { review });
@@ -337,12 +350,14 @@ const postHandlers = new Map([
 
 async function serveApi(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/session") {
-    const user = currentUser(request);
+    const user = await currentUser(request);
     return sendJson(response, 200, { user: user ? publicUser(user) : null });
   }
   if (request.method === "GET" && pathname === "/api/reviews") {
-    const viewer = currentUser(request);
-    const visibleReviews = reviews.flatMap((review) => {
+    const viewer = await currentUser(request);
+    if (!reviewCollection) throw new RequestError(503, "Configure MongoDB in .env and restart the server.");
+    const records = await reviewCollection.find({}, { projection: { _id: 0 } }).toArray();
+    const visibleReviews = records.flatMap((review) => {
       const bakery = findCatalogBakery(review.bakeryId || review.bakery);
       if (bakery) {
         return [{ ...review, bakeryId: bakery.id, bakery: bakery.name, category: bakery.category }];
@@ -385,11 +400,50 @@ async function servePage(request, response, pathname) {
   }
 }
 
-// Startup: load local data and listen for HTTP requests
+// Startup loads local favorites and connects to MongoDB accounts and reviews.
 async function start() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  [users, reviews] = await Promise.all([loadData("users.json"), loadData("reviews.json")]);
-  const server = http.createServer(async (request, response) => {
+  favoriteRecords = await loadData("favorites.json");
+  if (process.env.MONGODB_URI) {
+    const client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    await client.connect();
+    const database = client.db("pinzom");
+    userCollection = database.collection("users");
+    await userCollection.createIndex({ id: 1 }, { unique: true });
+    await userCollection.createIndex({ email: 1 }, { unique: true });
+    reviewCollection = database.collection("reviews");
+    await reviewCollection.createIndex({ id: 1 }, { unique: true });
+    console.log("Connected to MongoDB database pinzom.");
+  }
+  const server = express();
+  server.disable("x-powered-by");
+  server.patch("/api/reviews/:id", async (request, response, next) => {
+    try {
+      const user = await requireUser(request);
+      const body = await readBody(request);
+      const text = cleanText(body.text);
+      if (text.length < 10 || text.length > 2000 || !Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5) {
+        throw new RequestError(400, "Use 10-2000 characters and a rating from 1 to 5.");
+      }
+      if (!reviewCollection) throw new RequestError(503, "MongoDB is not configured.");
+      const review = await reviewCollection.findOneAndUpdate({ id: request.params.id, userId: user.id },
+        { $set: { text, rating: body.rating, updatedAt: new Date().toISOString() } },
+        { returnDocument: "after", projection: { _id: 0 } });
+      if (!review) throw new RequestError(404, "Review not found in your account.");
+      sendJson(response, 200, { review });
+    } catch (error) { next(error); }
+  });
+  server.delete("/api/reviews/:id", async (request, response, next) => {
+    try {
+      const user = await requireUser(request);
+      await readBody(request);
+      if (!reviewCollection) throw new RequestError(503, "MongoDB is not configured.");
+      const result = await reviewCollection.deleteOne({ id: request.params.id, userId: user.id });
+      if (!result.deletedCount) throw new RequestError(404, "Review not found in your account.");
+      sendJson(response, 200, { deleted: true });
+    } catch (error) { next(error); }
+  });
+  server.use(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     try {
       if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(request.headers.host || "")) {
@@ -415,8 +469,11 @@ async function start() {
       }
     }
   });
-  server.listen(PORT, HOST, () => {
-    console.log("Pinzom is running at http://" + HOST + ":" + server.address().port);
+  server.use((error, request, response, next) => {
+    sendJson(response, error.status || 500, { message: error.status ? error.message : "Could not complete the request." });
+  });
+  const listener = server.listen(PORT, HOST, () => {
+    console.log("Pinzom is running at http://" + HOST + ":" + listener.address().port);
   });
 }
 

@@ -1,136 +1,46 @@
-# 🍰 Pinzom
+# PINZOM explained in simple words
 
-> Discover. Review. Recommend.
+PINZOM helps people find dessert places and cafes, save favorites and share reviews.
 
-Pinzom is a bakery discovery and recommendation platform designed
-to help people who are new to a city, university, hostel, or locality
-discover bakeries through ratings, reviews, preferences, and social
-recommendations.
+Each Markdown file explains the source file with the same name. For example, server.js.md explains server.js. These guides contain no private settings or saved account records.
 
-## Problem
+## How the project works
 
-People moving to unfamiliar locations often don't know which local
-bakeries are worth visiting. General food platforms provide many
-options, but they are not focused specifically on bakery discovery
-or recommendations from people users trust.
+The browser shows HTML pages. CSS controls their appearance. script.js reacts to clicks and sends API requests. Node runs server.js on the laptop. Express handles those requests. MongoDB Atlas stores accounts and reviews.
 
-## Solution
+When you post a review, the browser sends its words and stars to the server. The server checks your session and the input, saves the review in MongoDB, and sends a reply. The page shows the review after success.
 
-Pinzom provides a bakery-focused platform where users can discover
-bakeries, explore menus, search and filter options, read and write
-reviews, save favorites, and receive recommendations based on their
-preferences and friend activity.
+## Where information lives
 
-## Key Features
+- Account details and salted password/recovery hashes are in pinzom.users in Atlas.
+- Review records are in pinzom.reviews in Atlas.
+- Favorite bakery IDs are in data/favorites.json on this laptop.
+- Bakery names, addresses and example ratings are in bakery-catalog.js.
+- Sessions are in server memory. An HttpOnly browser cookie refers to a session.
+- .env holds private connection settings and is excluded from Git.
 
-- Bakery discovery
-- Search and filtering
-- Bakery profiles
-- Bakery menus
-- Ratings and reviews
-- Favorites
-- Personalized recommendations
-- Friend activity and recommendations
-- Location-based discovery
+Accounts survive closing the browser because MongoDB stores them. Restarting the Node server clears its sessions, so you may need to log in again. The current backend never stores account or review records in local JSON.
 
-## Tech Stack (Initial Understanding)
+## Start the app
 
-### Frontend
+Use the installed Node 24 runtime. From the PINZOM folder run npm start, then open http://127.0.0.1:3000. On a new machine, run npm ci first to install the locked dependencies.
 
-- HTML5
-- CSS3
-- JavaScript
+The start command includes the TLS option previously verified on this laptop. Atlas TLS handshakes have still failed intermittently. If startup fails, check the PINZOM project's IP access list and cluster availability. Never share .env or your password.
 
-### Backend
+## Evaluation words
 
-- Node.js
-- Express.js
-- Handlebars
+Node runs JavaScript on the server. Express handles API routes. JSON is a text format for saved records. MongoDB stores documents in collections. Atlas hosts MongoDB online. CRUD means Create, Read, Update and Delete.
 
-### Database
+POST /api/reviews creates a review. GET /api/reviews reads reviews. PATCH /api/reviews/:id changes the owner's text and stars. DELETE /api/reviews/:id removes the owner's review. A missing or other user's review returns 404 for edits and deletion. Guests receive 401 for protected operations.
 
-- MongoDB
-- Mongoose
+POST /api/favorites saves or removes favorite bakery IDs in local JSON. GET /api/session returns public account details and those saved IDs, demonstrating local save/fetch behavior.
 
-### Tools
+## Verified and pending
 
-- Git & GitHub
-- Figma
+Nine accounts were transferred successfully and are visible in Atlas. Updated server startup and the homepage, session and review read APIs passed live checks. Review CRUD and the Edit/Delete interface passed earlier live and browser tests. Account behavior also passed isolated synthetic checks. An independent comparison of every migrated password hash was attempted but failed to connect.
 
-## Project Structure
+Handlebars rendering and external API fetch-and-display are still pending. The unused Handlebars package was removed during cleanup and must be added when that feature is built. Menus, friend activity and personalized recommendations are future features.
 
-Pinzom/
-├── README.md
-├── docs/
-├── public/
-├── views/
-├── models/
-├── routes/
-├── config/
-├── data/
-└── app.js
+## Practice the demonstration
 
-## Documentation
-
-Detailed project documentation is available in the `docs/` directory:
-
-1. Project Overview
-2. Requirements and Scope
-3. Team and Timeline
-4. Design and Architecture
-5. Testing and Documentation
-
-## Team
-
-**Project 13 - Web Programming**
-
-- **Member 1** - Home & Discovery
-- **Member 2** - Explore, Search & Filters
-- **Member 3** - Bakery Profiles & Menu
-- **Member 4** - Reviews & Favorites
-- **Member 5** - Profile, Recommendations & Integration
-
-> All team members contribute across HTML, CSS, JavaScript,
-> backend integration, testing, and documentation.
-
-## Development Phases
-
-### Phase 1
-
-HTML, CSS, responsive design and accessibility.
-
-### Phase 2
-
-JavaScript, DOM manipulation, event handling and interactive features.
-
-### Phase 3
-
-Node.js, Express.js, Handlebars, MongoDB, Mongoose and full-stack
-integration.
-
-## Status
-
-🚧 Currently under development.
-
-## Run the second evaluation locally
-
-Use Node.js 20 or newer. From the repository root, run:
-
-    node server.js
-
-Open http://127.0.0.1:3000. The server serves the HTML, CSS, and JavaScript and handles the forms. No package installation is required. Keep the server running during the demo.
-
-### Evaluation walkthrough
-
-1. **Linked pages** - Open Discover, How It Works, Explore, Categories, and Reviews from the shared header. Open a bakery from Explore to find directions, reviews, and a link back.
-2. **JavaScript interactions** - Try the Explore search and category filters, Reviews category filters and star rating, password visibility, form validation, and favorites.
-3. **Form submission** - Create an account, save the recovery code shown on signup, and post a review from a bakery page. The review appears in Reviews, on that bakery’s page, and in your profile. Log out and log back in to demonstrate that the account was saved. The recovery code lets you reset the password locally.
-4. **Local JSON files** - The server creates and updates `data/users.json` and `data/reviews.json`. Signup, password changes, and favorites update the user record. Posting a review adds a review record. Login checks the account file and starts a session. Passwords and recovery codes are stored as salted hashes.
-
-The review form lists the bakeries from Explore. New reviews save the selected bakery's ID, name, and category. Older reviews for names outside Explore stay in the author's profile and the local JSON file.
-
-On Explore or a bakery page, select **Use my location** to see straight-line estimates for bakeries with known coordinates. The browser calculates the distance locally without saving your location.
-
-Use fresh demo credentials for the evaluation. The server starts a new session when you log in, and any earlier browser-only accounts remain in that browser’s storage. The JSON data files are ignored by Git. Restarting the server preserves the files and ends active sessions.
-
-Set `PORT` to use a different port or `PINZOM_DATA_DIR` to use a separate folder for test data.
+Start the server and log in. Open Explore, save a place and show it on My profile. Post a clearly labelled test review, edit it, refresh, delete it and refresh again. Log out and confirm ownership controls disappear. Show the Atlas collections and local favorites file while keeping credentials private.
